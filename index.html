@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pentad Grid Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* Layout: full-bleed map, floating top bar for search/layers, bottom field card for current pentad. */
+:root {
+  --bg: #f3f5f2;
+  --panel: #ffffff;
+  --fg: #1c2620;
+  --muted: #5d6b62;
+  --line: #d5ddd7;
+  --accent: #c2410c;      /* grid + highlight on street map */
+  --gps: #1d6fd8;
+  --warn-bg: #fff4e0;
+  --warn-fg: #7a4a00;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-code: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121714; --panel: #1b221e; --fg: #e6ece8; --muted: #9aa8a0; --line: #2f3a34;
+    --accent: #fb923c; --gps: #60a5fa; --warn-bg: #3a2c12; --warn-fg: #f5c97a; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121714; --panel: #1b221e; --fg: #e6ece8; --muted: #9aa8a0; --line: #2f3a34;
+  --accent: #fb923c; --gps: #60a5fa; --warn-bg: #3a2c12; --warn-fg: #f5c97a; color-scheme: dark;
+}
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 14px/1.4 var(--font-body); }
+#map { position: absolute; inset: 0; background: var(--bg); }
+
+.bar {
+  position: absolute; z-index: 1000;
+  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  left: max(10px, env(safe-area-inset-left, 0px));
+  right: max(10px, env(safe-area-inset-right, 0px));
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center; pointer-events: none;
+}
+.bar > * { pointer-events: auto; }
+.brand {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 12px; font-weight: 600; letter-spacing: .01em;
+}
+.search { display: flex; flex: 1 1 220px; max-width: 360px; }
+.search input {
+  flex: 1; min-width: 0; font: 500 14px var(--font-code); padding: 8px 10px;
+  border: 1px solid var(--line); border-right: 0; border-radius: 8px 0 0 8px;
+  background: var(--panel); color: var(--fg);
+}
+button {
+  font: 500 13px var(--font-body); padding: 8px 12px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--fg); border-radius: 8px; cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.search button { border-radius: 0 8px 8px 0; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; }
+.seg button:first-child { border-radius: 8px 0 0 8px; }
+.seg button:last-child { border-radius: 0 8px 8px 0; border-left: 0; }
+.seg button[aria-pressed="true"] { background: var(--fg); color: var(--panel); border-color: var(--fg); }
+
+.card {
+  position: absolute; z-index: 1000;
+  left: max(10px, env(safe-area-inset-left, 0px));
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+  width: min(340px, calc(100% - 20px));
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 14px; display: grid; gap: 8px; box-shadow: 0 4px 18px rgb(0 0 0 / .12);
+}
+.label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.code { font: 600 26px/1.1 var(--font-code); letter-spacing: .02em; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.meta { font: 500 12px var(--font-code); color: var(--muted); font-variant-numeric: tabular-nums; }
+.gps-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.gps-dot.on { background: var(--gps); box-shadow: 0 0 0 3px color-mix(in srgb, var(--gps) 30%, transparent); }
+.note { background: var(--warn-bg); color: var(--warn-fg); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+.toast {
+  position: absolute; z-index: 1100; left: 50%; transform: translateX(-50%);
+  top: calc(env(safe-area-inset-top, 0px) + 64px);
+  background: var(--fg); color: var(--panel); padding: 8px 12px; border-radius: 8px; font-size: 13px;
+}
+
+/* Grid labels drawn on the map */
+.pl {
+  font: 600 11px var(--font-code); color: var(--accent); white-space: nowrap;
+  color: #b33a08; /* street tiles are always light, so labels use fixed colours */
+  text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 2px #fff;
+  pointer-events: none; transform: translate(4px, 3px);
+}
+.sat .pl { color: #ffd27a; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+.leaflet-container { font-family: var(--font-body); }
+.leaflet-popup-content { font-size: 13px; }
+.leaflet-popup-content .code { font-size: 20px; }
+</style>
+</head>
+<body>
+<div id="map" aria-label="Map with pentad grid"></div>
+
+<div class="bar">
+  <div class="brand">Pentad Grid</div>
+  <form class="search" id="searchForm">
+    <input id="q" placeholder="Go to pentad, e.g. 3355_1825" autocomplete="off" spellcheck="false" aria-label="Pentad code or lat, lon">
+    <button type="submit">Go</button>
+  </form>
+  <div class="seg" role="group" aria-label="Base map">
+    <button id="bStreet" aria-pressed="true">Map</button>
+    <button id="bSat" aria-pressed="false">Satellite</button>
+  </div>
+  <button id="bLocate">My location</button>
+</div>
+
+<div class="card" id="card">
+  <div class="row" style="justify-content:space-between">
+    <span class="label" id="cardLabel">Pentad at map centre</span>
+    <span class="row meta"><span class="gps-dot" id="gpsDot"></span><span id="gpsText">GPS off</span></span>
+  </div>
+  <div class="row" style="justify-content:space-between">
+    <span class="code" id="cardCode">—</span>
+    <button id="bCopy">Copy code</button>
+  </div>
+  <div class="meta" id="cardBounds"></div>
+  <div class="note" id="cardNote" hidden></div>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ---------- Pentad maths ----------
+// A pentad is a 5' x 5' square. The code is the degrees+minutes of the square's corner
+// nearest the equator / Greenwich, i.e. floor(|coord| * 12) twelfths of a degree.
+// South & east (SABAP2 standard):  3355_1825  -> 33°55'–34°00' S, 18°25'–18°30' E
+const STEP = 1 / 12;
+const SEP = { SE: "_", NE: "c", NW: "a", SW: "b" }; // NE/NW/SW letters need confirming against Birdmap
+const VERIFIED = { SE: true, NE: false, NW: false, SW: false };
+
+function quadrant(lat, lon) { return (lat < 0 ? "S" : "N") + (lon < 0 ? "W" : "E"); }
+function pad(n, w) { return String(n).padStart(w, "0"); }
+function dm(idx) { return pad(Math.floor(idx / 12), 2) + pad((idx % 12) * 5, 2); }
+
+function pentadAt(lat, lon) {
+  const q = quadrant(lat, lon);
+  const i = Math.floor(Math.abs(lat) * 12 + 1e-9);
+  const j = Math.floor(Math.abs(lon) * 12 + 1e-9);
+  const sLat = lat < 0 ? -1 : 1, sLon = lon < 0 ? -1 : 1;
+  const lats = [sLat * i * STEP, sLat * (i + 1) * STEP];
+  const lons = [sLon * j * STEP, sLon * (j + 1) * STEP];
+  return {
+    code: dm(i) + SEP[q] + dm(j), q,
+    south: Math.min(...lats), north: Math.max(...lats),
+    west: Math.min(...lons), east: Math.max(...lons),
+  };
+}
+
+function parsePentad(text) {
+  const m = text.trim().toLowerCase().match(/^(\d{2})(\d{2})([_cab])(\d{2,3})(\d{2})$/);
+  if (!m) return null;
+  const q = Object.keys(SEP).find(k => SEP[k] === m[3]);
+  const latMin = +m[2], lonMin = +m[5];
+  if (latMin % 5 || lonMin % 5 || latMin > 55 || lonMin > 55) return null;
+  const aLat = +m[1] + latMin / 60, aLon = +m[4] + lonMin / 60;
+  const lat = (q[0] === "S" ? -1 : 1) * (aLat + STEP / 2);
+  const lon = (q[1] === "W" ? -1 : 1) * (aLon + STEP / 2);
+  return pentadAt(lat, lon);
+}
+
+function fmtDM(v, pos, neg) {
+  const a = Math.abs(v), d = Math.floor(a + 1e-9), m = Math.round((a - d) * 60);
+  return `${d}°${pad(m, 2)}′${v < 0 ? neg : pos}`;
+}
+function boundsText(p) {
+  return `${fmtDM(p.north, "N", "S")}–${fmtDM(p.south, "N", "S")}  ·  ${fmtDM(p.west, "E", "W")}–${fmtDM(p.east, "E", "W")}`;
+}
+function noteFor(p) {
+  return VERIFIED[p.q] ? "" :
+    "Codes outside the south-east quadrant (north of the equator or west of Greenwich) still need checking against Birdmap. Treat this one as provisional.";
+}
+
+// ---------- Map ----------
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const saved = store.get("pentadView");
+const map = L.map("map", { zoomControl: false, preferCanvas: true })
+  .setView(saved ? saved.c : [-33.9583, 18.4583], saved ? saved.z : 12);
+L.control.zoom({ position: "bottomright" }).addTo(map);
+L.control.scale({ position: "bottomright", imperial: false }).addTo(map);
+
+const street = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: "© OpenStreetMap contributors" });
+const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics" });
+street.addTo(map);
+
+const css = getComputedStyle(document.documentElement);
+let gridColor = () => document.body.classList.contains("sat") ? "#ffd27a" : css.getPropertyValue("--accent").trim();
+
+const gridLayer = L.layerGroup().addTo(map);
+const labelLayer = L.layerGroup().addTo(map);
+const hiLayer = L.layerGroup().addTo(map);
+const gpsLayer = L.layerGroup().addTo(map);
+
+function drawGrid() {
+  gridLayer.clearLayers(); labelLayer.clearLayers();
+  const z = map.getZoom(), b = map.getBounds().pad(0.1);
+  // Pick grid density by zoom so the map stays readable
+  let step, weight, opacity, dash = null;
+  if (z >= 10) { step = STEP; weight = z >= 12 ? 1.2 : 0.8; opacity = 0.9; }
+  else if (z >= 7) { step = 0.25; weight = 0.8; opacity = 0.8; dash = "4 4"; } // quarter-degree squares
+  else if (z >= 4) { step = 1; weight = 0.7; opacity = 0.6; }
+  else return;
+  const color = gridColor();
+  const s = Math.max(-85, Math.floor(b.getSouth() / step) * step), n = Math.min(85, Math.ceil(b.getNorth() / step) * step);
+  const w = Math.floor(b.getWest() / step) * step, e = Math.ceil(b.getEast() / step) * step;
+  const style = { color, weight, opacity, dashArray: dash, interactive: false };
+  for (let x = w; x <= e + 1e-9; x += step) gridLayer.addLayer(L.polyline([[s, x], [n, x]], style));
+  for (let y = s; y <= n + 1e-9; y += step) gridLayer.addLayer(L.polyline([[y, w], [y, e]], style));
+
+  if (z >= 11) {
+    for (let y = s; y < n - 1e-9; y += STEP) for (let x = w; x < e - 1e-9; x += STEP) {
+      const p = pentadAt(y + STEP / 2, x + STEP / 2);
+      labelLayer.addLayer(L.marker([p.north, p.west], {
+        interactive: false, keyboard: false,
+        icon: L.divIcon({ className: "", html: `<div class="pl">${p.code}</div>`, iconSize: [0, 0] }),
+      }));
+    }
+  }
+}
+
+// ---------- UI state ----------
+const $ = id => document.getElementById(id);
+let gpsPentad = null, selected = null;
+
+function showCard(p, label) {
+  $("cardLabel").textContent = label;
+  $("cardCode").textContent = p.code;
+  $("cardBounds").textContent = boundsText(p);
+  const note = noteFor(p);
+  $("cardNote").hidden = !note; $("cardNote").textContent = note;
+}
+function updateCard() {
+  if (selected) return showCard(selected, "Selected pentad");
+  if (gpsPentad) return showCard(gpsPentad, "You are in pentad");
+  const c = map.getCenter();
+  showCard(pentadAt(c.lat, c.lng), "Pentad at map centre");
+}
+function highlight(p, color, fill) {
+  return L.rectangle([[p.south, p.west], [p.north, p.east]],
+    { color, weight: 3, fillColor: color, fillOpacity: fill, interactive: false });
+}
+function select(p, openPopup) {
+  selected = p; hiLayer.clearLayers();
+  hiLayer.addLayer(highlight(p, gridColor(), 0.15));
+  if (openPopup) {
+    L.popup({ autoPan: false }).setLatLng([(p.north + p.south) / 2, (p.west + p.east) / 2])
+      .setContent(`<div class="label">Pentad</div><div class="code">${p.code}</div><div class="meta">${boundsText(p)}</div>`)
+      .openOn(map);
+  }
+  updateCard();
+}
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 2600);
+}
+
+map.on("click", e => select(pentadAt(e.latlng.lat, e.latlng.lng), true));
+map.on("popupclose", () => { selected = null; hiLayer.clearLayers(); updateCard(); });
+map.on("moveend", () => {
+  drawGrid(); updateCard();
+  store.set("pentadView", { c: [map.getCenter().lat, map.getCenter().lng], z: map.getZoom() });
+});
+
+$("searchForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const v = $("q").value;
+  let p = parsePentad(v);
+  if (!p) {
+    const m = v.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+    if (m) p = pentadAt(+m[1], +m[2]);
+  }
+  if (!p) return toast("Enter a pentad code like 3355_1825, or a position like -33.95, 18.43");
+  map.setView([(p.north + p.south) / 2, (p.west + p.east) / 2], Math.max(map.getZoom(), 12));
+  select(p, true);
+});
+
+$("bCopy").addEventListener("click", async () => {
+  const code = $("cardCode").textContent;
+  try { await navigator.clipboard.writeText(code); toast(`Copied ${code}`); }
+  catch { const r = document.createRange(); r.selectNodeContents($("cardCode"));
+    getSelection().removeAllRanges(); getSelection().addRange(r); toast("Press Ctrl+C to copy"); }
+});
+
+function setBase(isSat) {
+  map.removeLayer(isSat ? street : sat); (isSat ? sat : street).addTo(map);
+  document.body.classList.toggle("sat", isSat);
+  $("bSat").setAttribute("aria-pressed", isSat); $("bStreet").setAttribute("aria-pressed", !isSat);
+  drawGrid(); if (selected) select(selected, false);
+  store.set("pentadSat", isSat);
+}
+$("bStreet").onclick = () => setBase(false);
+$("bSat").onclick = () => setBase(true);
+if (store.get("pentadSat")) setBase(true);
+
+// ---------- GPS ----------
+let watchId = null, firstFix = true;
+$("bLocate").addEventListener("click", () => {
+  if (!("geolocation" in navigator)) return toast("This browser has no location access");
+  if (watchId !== null) { // second tap: recentre
+    if (gpsPentad) map.setView(gpsLast, Math.max(map.getZoom(), 13));
+    return;
+  }
+  $("gpsText").textContent = "Finding you…";
+  watchId = navigator.geolocation.watchPosition(onFix, err => {
+    watchId = null; $("gpsDot").classList.remove("on");
+    $("gpsText").textContent = "GPS off";
+    toast(err.code === 1 ? "Location permission was denied. Allow it in the browser to use GPS."
+                         : "Couldn't get a position. Try again outdoors.");
+  }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+});
+let gpsLast = null;
+function onFix(pos) {
+  const { latitude: lat, longitude: lon, accuracy } = pos.coords;
+  gpsLast = [lat, lon];
+  const p = pentadAt(lat, lon);
+  if (gpsPentad && gpsPentad.code !== p.code) toast(`You've moved into pentad ${p.code}`);
+  gpsPentad = p;
+  gpsLayer.clearLayers();
+  gpsLayer.addLayer(highlight(p, css.getPropertyValue("--gps").trim(), 0.08));
+  gpsLayer.addLayer(L.circle(gpsLast, { radius: accuracy, color: "#1d6fd8", weight: 1, fillOpacity: 0.1, interactive: false }));
+  gpsLayer.addLayer(L.circleMarker(gpsLast, { radius: 7, color: "#fff", weight: 2, fillColor: "#1d6fd8", fillOpacity: 1, interactive: false }));
+  $("gpsDot").classList.add("on");
+  $("gpsText").textContent = `±${Math.round(accuracy)} m`;
+  if (firstFix) { firstFix = false; map.setView(gpsLast, Math.max(map.getZoom(), 13)); }
+  updateCard();
+}
+
+drawGrid(); updateCard();
+</script>
+</body>
+</html>

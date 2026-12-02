@@ -133,12 +133,14 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 // ---------- Pentad maths ----------
-// A pentad is a 5' x 5' square. The code is the degrees+minutes of the square's corner
-// nearest the equator / Greenwich, i.e. floor(|coord| * 12) twelfths of a degree.
-// South & east (SABAP2 standard):  3355_1825  -> 33°55'–34°00' S, 18°25'–18°30' E
+// A pentad is a 5' x 5' square. The code is the degrees+minutes of the square's
+// top-left (north-west) corner:
+//   South & east:  3355_1825  -> 33°55'–34°00' S, 18°25'–18°30' E  (north edge = smaller |lat|)
+//   North & east:  0955c0855  -> 09°50'–09°55' N, 08°55'–09°00' E  (north edge = larger |lat|, confirmed in the field)
+// West of Greenwich follows the same top-left rule (west edge = larger |lon|) but is unconfirmed.
 const STEP = 1 / 12;
-const SEP = { SE: "_", NE: "c", NW: "a", SW: "b" }; // NE/NW/SW letters need confirming against Birdmap
-const VERIFIED = { SE: true, NE: false, NW: false, SW: false };
+const SEP = { SE: "_", NE: "c", NW: "a", SW: "b" }; // NW/SW letters still need confirming against Birdmap
+const VERIFIED = { SE: true, NE: true, NW: false, SW: false };
 
 function quadrant(lat, lon) { return (lat < 0 ? "S" : "N") + (lon < 0 ? "W" : "E"); }
 function pad(n, w) { return String(n).padStart(w, "0"); }
@@ -152,7 +154,8 @@ function pentadAt(lat, lon) {
   const lats = [sLat * i * STEP, sLat * (i + 1) * STEP];
   const lons = [sLon * j * STEP, sLon * (j + 1) * STEP];
   return {
-    code: dm(i) + SEP[q] + dm(j), q,
+    // top-left corner: north of the equator that is the far edge (i+1); west of Greenwich likewise (j+1)
+    code: dm(lat < 0 ? i : i + 1) + SEP[q] + dm(lon < 0 ? j + 1 : j), q,
     south: Math.min(...lats), north: Math.max(...lats),
     west: Math.min(...lons), east: Math.max(...lons),
   };
@@ -165,8 +168,9 @@ function parsePentad(text) {
   const latMin = +m[2], lonMin = +m[5];
   if (latMin % 5 || lonMin % 5 || latMin > 55 || lonMin > 55) return null;
   const aLat = +m[1] + latMin / 60, aLon = +m[4] + lonMin / 60;
-  const lat = (q[0] === "S" ? -1 : 1) * (aLat + STEP / 2);
-  const lon = (q[1] === "W" ? -1 : 1) * (aLon + STEP / 2);
+  // The code names the top-left corner, so step half a pentad into the square from it
+  const lat = q[0] === "S" ? -(aLat + STEP / 2) : aLat - STEP / 2;
+  const lon = q[1] === "W" ? -(aLon - STEP / 2) : aLon + STEP / 2;
   return pentadAt(lat, lon);
 }
 
@@ -179,7 +183,7 @@ function boundsText(p) {
 }
 function noteFor(p) {
   return VERIFIED[p.q] ? "" :
-    "Codes outside the south-east quadrant (north of the equator or west of Greenwich) still need checking against Birdmap. Treat this one as provisional.";
+    "Codes west of Greenwich still need checking against Birdmap. Treat this one as provisional.";
 }
 
 // ---------- Map ----------
